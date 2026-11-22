@@ -17,8 +17,8 @@ internal sealed class XamlFileChangeIdentityEqualityComparer : IEqualityComparer
         return x?.File.Reference.Path == y?.File.Reference.Path;
     }
 
-    public int GetHashCode(XamlFileChange xamlFilesChange)
+    public int GetHashCode(XamlFileChange obj)
     {
-        return xamlFilesChange.File.Reference.Path.GetHashCode();
+        return obj.File.Reference.Path.GetHashCode();
     }
 }

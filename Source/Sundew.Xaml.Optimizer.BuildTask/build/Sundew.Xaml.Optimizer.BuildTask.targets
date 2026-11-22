@@ -12,14 +12,14 @@
     AssemblyFile="$(_SundewXamlOptimizer)"
     TaskFactory="TaskHostFactory"/>
 
-  <Target Name="OptimizeXamlResources" BeforeTargets="XamlMarkupCompilePass1;MarkupCompilePass1;_FindXamlGFiles;PrepareToCompileAvaloniaXaml"
+  <Target Name="OptimizeXamlResources" BeforeTargets="XamlMarkupCompilePass1;MarkupCompilePass1;_FindXamlGFiles;_GenerateAvaloniaResourcesDependencyCache;GenerateAvaloniaResources"
           Condition="!$(DefineConstants.Contains('DISABLE_SXO')) AND $(DesignTimeBuild) != true AND $(BuildingProject) == true">
     <!--
         The markup compiler resolves its generated files as $(IntermediateOutputPath) combined with the path of the xaml
         file relative to the project directory, so every character of the staging directory is repeated in the path of
         every generated file. The optimizer therefore derives a short staging directory below
-        $(BaseIntermediateOutputPath), which also keeps the staged xaml out of the default item globs and within reach of
-        Clean. Set $(SxoIntermediateOutputPath) to stage somewhere else.
+        $(BaseIntermediateOutputPath), which also keeps the staged xaml out of the default item globs. Set
+        $(SxoIntermediateOutputPath) to stage somewhere else. SxoCleanStagingDirectory below removes it on Clean.
     -->
     <PropertyGroup>
       <_SxoIntermediateOutputPath>$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)'))))</_SxoIntermediateOutputPath>
@@ -91,7 +91,7 @@
 	    <FileWrites Include="@(OptimizedPages)"/>
 	    <AvaloniaXaml Remove="@(ObsoleteAvaloniaXaml)"/>
       <AvaloniaXaml Include="@(OptimizedAvaloniaXaml)"/>
-	    <FileWrites Include="@(ObsoleteAvaloniaXaml)"/>
+	    <FileWrites Include="@(OptimizedAvaloniaXaml)"/>
 	    <MauiXaml Remove="@(ObsoleteMauiXaml)"/>
 	    <MauiXaml Include="@(OptimizedMauiXaml)"/>
 	    <FileWrites Include="@(OptimizedMauiXaml)"/>
@@ -115,5 +115,20 @@
       <AdditionalFiles Include="@(NewAdditionalFiles)"/>
       <FileWrites Include="@(NewAdditionalFiles)"/>
     </ItemGroup>
+  </Target>
+
+  <!--
+      Clean only deletes the @(FileWrites) that sit under $(IntermediateOutputPath) or $(OutDir), and the staging
+      directory sits beside them under $(BaseIntermediateOutputPath), so the staged xaml has to be removed here.
+      The whole staging root goes, not just this build's own directory, because that directory is named by a hash
+      msbuild cannot compute, and a Clean covers every inner build anyway. Each build also empties its own staging
+      directory before staging into it, so nothing accumulates between builds either way.
+  -->
+  <Target Name="SxoCleanStagingDirectory" AfterTargets="Clean">
+    <PropertyGroup>
+      <_SxoStagingRoot Condition="'$(SxoIntermediateOutputPath)' != ''">$(SxoIntermediateOutputPath)</_SxoStagingRoot>
+      <_SxoStagingRoot Condition="'$(_SxoStagingRoot)' == ''">$(BaseIntermediateOutputPath)sxo</_SxoStagingRoot>
+    </PropertyGroup>
+    <RemoveDir Directories="$(_SxoStagingRoot)" Condition="Exists('$(_SxoStagingRoot)')" ContinueOnError="true"/>
   </Target>
 </Project>

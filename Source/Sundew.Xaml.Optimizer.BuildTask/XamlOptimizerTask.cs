@@ -57,9 +57,11 @@ public sealed class XamlOptimizerTask : Task
     public required ITaskItem[] Compiles { get; set; } = [];
 
     /// <summary>Gets or sets the target platform identifier.</summary>
-    /// <value>The target platform identifier.</value>
-    [Required]
-    public required string TargetPlatformIdentifier { get; set; }
+    /// <value>
+    /// The target platform identifier, which is empty for a target framework without a platform, such as the net11.0
+    /// an Avalonia desktop app targets.
+    /// </value>
+    public string? TargetPlatformIdentifier { get; set; }
 
     /// <summary>Gets or sets the solution directory.</summary>
     /// <value>The solution directory.</value>

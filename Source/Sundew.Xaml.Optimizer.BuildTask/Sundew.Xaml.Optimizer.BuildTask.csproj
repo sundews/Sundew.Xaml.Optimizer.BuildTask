@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 	
 	<PropertyGroup>
-    <TargetFrameworks>netstandard2.0;net8.0</TargetFrameworks>
+    <TargetFrameworks>netstandard2.0;net8.0;net11.0</TargetFrameworks>
     <GeneratePackageOnBuild>True</GeneratePackageOnBuild>
     <NuspecFile>Sundew.Xaml.Optimizer.BuildTask.nuspec</NuspecFile>
     <OutputPath>bin\$(Configuration)</OutputPath>
@@ -18,7 +18,8 @@ https://github.com/sundews/Sundew.Xaml.Optimizations
 See following link for implementing custom optimizations:
 https://github.com/sundews/Sundew.Xaml.Optimization
     </Description>
-    <PackageReleaseNotes>3.0.0 - Changed to .NET Standard 2.0, adds support for Sundew.Xaml.Optimization 3.0.0
+    <PackageReleaseNotes>3.0.1 - Fixes Avalonia support. The optimizer now hooks an Avalonia target that exists, so it runs at all, TargetPlatformIdentifier is optional, so a target framework without a platform builds, the optimized Avalonia xaml is tracked in FileWrites, and Clean removes the staging directory
+3.0.0 - Changed to .NET Standard 2.0, adds support for Sundew.Xaml.Optimization 3.0.0
 2.0.0 - Adds support for Sundew.Xaml.Optimization 2.0.0
 1.0.0 - First release
 </PackageReleaseNotes>
