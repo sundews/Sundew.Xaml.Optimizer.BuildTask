@@ -48,9 +48,11 @@ public class XamlFileProvider : IXamlFileProvider
     /// <returns>An async task with the xaml file.</returns>
     internal static async Task<XamlFile> InternalLoadAsync(IFileReference fileReference)
     {
+        var text = await FileHelper.ReadAllTextAsync(fileReference.Path);
         var xDocument = XDocument.Parse(
-            await FileHelper.ReadAllTextAsync(fileReference.Path),
+            text,
             LoadOptions.PreserveWhitespace | LoadOptions.SetLineInfo | LoadOptions.SetBaseUri);
+        XamlWriter.PreserveFormatting(xDocument, text);
         return new XamlFile(
             xDocument,
             fileReference,
@@ -64,9 +66,11 @@ public class XamlFileProvider : IXamlFileProvider
     /// <returns>An async task with the xaml file.</returns>
     internal static async Task<TaskItemXamlFile> InternalLoadAsync(TaskItemFileReference taskItemFileReference)
     {
+        var text = await FileHelper.ReadAllTextAsync(taskItemFileReference.Path);
         var xDocument = XDocument.Parse(
-            await FileHelper.ReadAllTextAsync(taskItemFileReference.Path),
+            text,
             LoadOptions.PreserveWhitespace | LoadOptions.SetLineInfo | LoadOptions.SetBaseUri);
+        XamlWriter.PreserveFormatting(xDocument, text);
         return new TaskItemXamlFile(
             xDocument,
             taskItemFileReference,

@@ -7,6 +7,7 @@
 
 namespace Sundew.Xaml.Optimizer.BuildTask.Xaml;
 
+using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
@@ -27,6 +28,30 @@ public static class XamlWriter
     /// compiler input rather than source, so it is written with line feeds throughout instead.
     /// </summary>
     public const string LineEnding = "\n";
+
+    private const string SingleSpace = " ";
+
+    /// <summary>
+    /// Captures the formatting of the start tags in the original xaml, so that <see cref="Save"/> can reapply it.
+    /// <para>
+    /// The whitespace within a start tag is not part of the xml document, so it is lost while parsing and has to be
+    /// captured from the original xaml. Call this right after parsing, before any optimizer changes the document.
+    /// </para>
+    /// </summary>
+    /// <param name="xDocument">The x document, which must be parsed with <see cref="LoadOptions.SetLineInfo"/>.</param>
+    /// <param name="text">The text the document was parsed from.</param>
+    public static void PreserveFormatting(XDocument xDocument, string text)
+    {
+        var xamlSourceText = new XamlSourceText(text);
+        foreach (var element in xDocument.Descendants())
+        {
+            var elementFormatting = ElementFormatting.Capture(element, xamlSourceText);
+            if (elementFormatting != null)
+            {
+                element.AddAnnotation(elementFormatting);
+            }
+        }
+    }
 
     /// <summary>
     /// Optimizes the xaml.
@@ -58,8 +83,9 @@ public static class XamlWriter
         };
 
         using (var streamWriter = new StreamWriter(outputPath))
-        using (var rootElementAttributesLinePreserverXmlWriter = new RootElementAttributesLinePreserverXmlWriter(xDocument, streamWriter, xmlWriterSettings))
-        using (var xmlWriter = XmlWriter.Create(rootElementAttributesLinePreserverXmlWriter, xmlWriterSettings))
+        using (var separatorTextWriter = new SeparatorTextWriter(streamWriter))
+        using (var formattingPreservingXmlWriter = new FormattingPreservingXmlWriter(xDocument, separatorTextWriter, xmlWriterSettings))
+        using (var xmlWriter = XmlWriter.Create(formattingPreservingXmlWriter, xmlWriterSettings))
         {
             xDocument.Save(xmlWriter);
             xmlWriter.Flush();
@@ -68,18 +94,103 @@ public static class XamlWriter
         return outputPath;
     }
 
-    private sealed class RootElementAttributesLinePreserverXmlWriter : XmlTextWriter
+    /// <summary>
+    /// A text writer that replaces the single space an <see cref="XmlWriter"/> writes before an attribute name, or
+    /// before the tag end of an empty element, by the whitespace found in the original xaml.
+    /// <para>
+    /// The space cannot be suppressed through the <see cref="XmlWriter"/> api, so it is replaced on its way to the
+    /// file. If the next character turns out not to be the expected space, the separator is discarded, leaving the
+    /// default formatting rather than whitespace in the wrong place.
+    /// </para>
+    /// </summary>
+    private sealed class SeparatorTextWriter : TextWriter
     {
-        private readonly IReadOnlyList<XAttribute> attributes;
-        private readonly StreamWriter streamWriter;
-        private int elementCount = -1;
-        private int attributeCount = 0;
+        private const char Space = ' ';
+        private readonly TextWriter textWriter;
+        private string? pendingSeparator;
 
-        public RootElementAttributesLinePreserverXmlWriter(XDocument xDocument, StreamWriter streamWriter, XmlWriterSettings xmlWriterSettings)
-            : base(streamWriter)
+        public SeparatorTextWriter(TextWriter textWriter)
         {
-            this.attributes = xDocument.Root?.Attributes().ToImmutableArray() ?? [];
-            this.streamWriter = streamWriter;
+            this.textWriter = textWriter;
+        }
+
+        public override Encoding Encoding => this.textWriter.Encoding;
+
+        public void ReplaceNextSpace(string separator)
+        {
+            this.pendingSeparator = separator;
+        }
+
+        public override void Write(char value)
+        {
+            if (this.TryReplace(value == Space, out var separator))
+            {
+                this.textWriter.Write(separator);
+                return;
+            }
+
+            this.textWriter.Write(value);
+        }
+
+        public override void Write(string? value)
+        {
+            if (this.TryReplace(value != null && value.Length > 0 && value[0] == Space, out var separator))
+            {
+                this.textWriter.Write(separator);
+                this.textWriter.Write(value!.Substring(1));
+                return;
+            }
+
+            this.textWriter.Write(value);
+        }
+
+        public override void Write(char[] buffer, int index, int count)
+        {
+            this.Write(new string(buffer, index, count));
+        }
+
+        public override void Flush()
+        {
+            this.pendingSeparator = null;
+            this.textWriter.Flush();
+        }
+
+        private bool TryReplace(bool startsWithSpace, out string separator)
+        {
+            separator = string.Empty;
+            if (this.pendingSeparator == null)
+            {
+                return false;
+            }
+
+            separator = this.pendingSeparator;
+            this.pendingSeparator = null;
+            return startsWithSpace;
+        }
+    }
+
+    /// <summary>
+    /// An xml writer that reapplies the formatting captured by <see cref="PreserveFormatting"/>.
+    /// <para>
+    /// The elements are written in document order, so they are matched to the document by walking it in the same
+    /// order. If the order ever diverges, the formatting is left alone for the rest of the document.
+    /// </para>
+    /// </summary>
+    private sealed class FormattingPreservingXmlWriter : XmlTextWriter
+    {
+        private readonly SeparatorTextWriter separatorTextWriter;
+        private readonly IEnumerator<XElement> elements;
+        private readonly Stack<XElement?> elementStack = new();
+        private ElementFormatting? elementFormatting;
+        private IReadOnlyList<XAttribute> attributes = Array.Empty<XAttribute>();
+        private int attributeIndex;
+        private bool isDesynchronized;
+
+        public FormattingPreservingXmlWriter(XDocument xDocument, SeparatorTextWriter separatorTextWriter, XmlWriterSettings xmlWriterSettings)
+            : base(separatorTextWriter)
+        {
+            this.separatorTextWriter = separatorTextWriter;
+            this.elements = xDocument.Descendants().GetEnumerator();
             this.Settings = xmlWriterSettings;
         }
 
@@ -104,31 +215,81 @@ public static class XamlWriter
         public override void WriteStartElement(string? prefix, string localName, string? ns)
         {
             base.WriteStartElement(prefix, localName, ns);
-            if (this.elementCount < 1)
-            {
-                this.elementCount++;
-            }
+            var startedElement = this.MoveToNextElement(localName);
+            this.elementFormatting = startedElement != null
+                ? startedElement.Annotation<ElementFormatting>() ?? ElementFormatting.Capture(startedElement, null)
+                : null;
+            this.attributes = this.elementFormatting != null ? startedElement!.Attributes().ToImmutableArray() : Array.Empty<XAttribute>();
+            this.attributeIndex = 0;
+            this.elementStack.Push(startedElement);
         }
 
-        public override void WriteEndAttribute()
+        public override void WriteStartAttribute(string? prefix, string localName, string? ns)
         {
-            base.WriteEndAttribute();
-            if (this.elementCount == 0)
+            if (this.elementFormatting != null && this.attributeIndex < this.attributes.Count)
             {
-                if (this.attributes[this.attributeCount++] is IXmlLineInfo xmlLineInfo)
+                var separator = this.elementFormatting.TryGetAttributeSeparator(this.attributes[this.attributeIndex].Name)
+                                ?? this.elementFormatting.AddedAttributeSeparator;
+                if (separator != null && separator != SingleSpace)
                 {
-                    var nextLineNumber = 0;
-                    if (this.attributeCount < this.attributes.Count && this.attributes[this.attributeCount] is IXmlLineInfo nextXmlLineInfo)
-                    {
-                        nextLineNumber = nextXmlLineInfo.LineNumber;
-                    }
-
-                    if (xmlLineInfo.LineNumber < nextLineNumber)
-                    {
-                        this.streamWriter.Write(this.Settings.NewLineChars);
-                    }
+                    this.separatorTextWriter.ReplaceNextSpace(separator);
                 }
             }
+
+            this.attributeIndex++;
+            base.WriteStartAttribute(prefix, localName, ns);
+        }
+
+        public override void WriteEndElement()
+        {
+            var endedElement = this.PopElement();
+            if (endedElement != null && endedElement.IsEmpty)
+            {
+                var selfClosingSeparator = endedElement.Annotation<ElementFormatting>()?.SelfClosingSeparator;
+                if (selfClosingSeparator != null)
+                {
+                    this.separatorTextWriter.ReplaceNextSpace(selfClosingSeparator);
+                }
+            }
+
+            base.WriteEndElement();
+        }
+
+        public override void WriteFullEndElement()
+        {
+            this.PopElement();
+            base.WriteFullEndElement();
+        }
+
+        private XElement? MoveToNextElement(string localName)
+        {
+            if (this.isDesynchronized)
+            {
+                return null;
+            }
+
+            if (!this.elements.MoveNext())
+            {
+                this.isDesynchronized = true;
+                return null;
+            }
+
+            var nextElement = this.elements.Current;
+            if (nextElement.Name.LocalName != localName)
+            {
+                this.isDesynchronized = true;
+                return null;
+            }
+
+            return nextElement;
+        }
+
+        private XElement? PopElement()
+        {
+            var poppedElement = this.elementStack.Count > 0 ? this.elementStack.Pop() : null;
+            this.elementFormatting = null;
+            this.attributes = Array.Empty<XAttribute>();
+            return poppedElement;
         }
     }
 }
