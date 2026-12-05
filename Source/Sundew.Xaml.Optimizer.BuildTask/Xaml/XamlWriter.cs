@@ -96,18 +96,21 @@ public static class XamlWriter
 
     /// <summary>
     /// A text writer that replaces the single space an <see cref="XmlWriter"/> writes before an attribute name, or
-    /// before the tag end of an empty element, by the whitespace found in the original xaml.
+    /// before the tag end of an empty element, by the whitespace found in the original xaml, and that inserts the
+    /// whitespace found before the tag end of an element with content.
     /// <para>
-    /// The space cannot be suppressed through the <see cref="XmlWriter"/> api, so it is replaced on its way to the
-    /// file. If the next character turns out not to be the expected space, the separator is discarded, leaving the
+    /// The whitespace cannot be written through the <see cref="XmlWriter"/> api, so it is applied on its way to the
+    /// file. If the next character turns out not to be the expected one, the whitespace is discarded, leaving the
     /// default formatting rather than whitespace in the wrong place.
     /// </para>
     /// </summary>
     private sealed class SeparatorTextWriter : TextWriter
     {
         private const char Space = ' ';
+        private const char TagEnd = '>';
         private readonly TextWriter textWriter;
         private string? pendingSeparator;
+        private string? pendingTagEndWhitespace;
 
         public SeparatorTextWriter(TextWriter textWriter)
         {
@@ -116,9 +119,20 @@ public static class XamlWriter
 
         public override Encoding Encoding => this.textWriter.Encoding;
 
+        /// <summary>
+        /// Gets or sets a value indicating whether an attribute is being written, which holds back the whitespace to
+        /// insert before the tag end until the start tag is about to end.
+        /// </summary>
+        public bool IsWritingAttribute { get; set; }
+
         public void ReplaceNextSpace(string separator)
         {
             this.pendingSeparator = separator;
+        }
+
+        public void InsertBeforeTagEnd(string whitespace)
+        {
+            this.pendingTagEndWhitespace = whitespace;
         }
 
         public override void Write(char value)
@@ -127,6 +141,11 @@ public static class XamlWriter
             {
                 this.textWriter.Write(separator);
                 return;
+            }
+
+            if (this.TryInsert(value == TagEnd, out var whitespace))
+            {
+                this.textWriter.Write(whitespace);
             }
 
             this.textWriter.Write(value);
@@ -141,6 +160,11 @@ public static class XamlWriter
                 return;
             }
 
+            if (this.TryInsert(value != null && value.Length > 0 && value[0] == TagEnd, out var whitespace))
+            {
+                this.textWriter.Write(whitespace);
+            }
+
             this.textWriter.Write(value);
         }
 
@@ -152,6 +176,7 @@ public static class XamlWriter
         public override void Flush()
         {
             this.pendingSeparator = null;
+            this.pendingTagEndWhitespace = null;
             this.textWriter.Flush();
         }
 
@@ -167,6 +192,19 @@ public static class XamlWriter
             this.pendingSeparator = null;
             return startsWithSpace;
         }
+
+        private bool TryInsert(bool startsWithTagEnd, out string whitespace)
+        {
+            whitespace = string.Empty;
+            if (this.pendingTagEndWhitespace == null || this.IsWritingAttribute)
+            {
+                return false;
+            }
+
+            whitespace = this.pendingTagEndWhitespace;
+            this.pendingTagEndWhitespace = null;
+            return startsWithTagEnd;
+        }
     }
 
     /// <summary>
@@ -180,9 +218,10 @@ public static class XamlWriter
     {
         private readonly SeparatorTextWriter separatorTextWriter;
         private readonly IEnumerator<XElement> elements;
-        private readonly Stack<XElement?> elementStack = new();
-        private ElementFormatting? elementFormatting;
-        private IReadOnlyList<XAttribute> attributes = Array.Empty<XAttribute>();
+        private readonly Stack<string?> tagEndSeparators = new();
+        private IReadOnlyList<string?> attributeSeparators = Array.Empty<string?>();
+        private IReadOnlyList<string?> attributeRawValues = Array.Empty<string?>();
+        private string? pendingRawValue;
         private int attributeIndex;
         private bool isDesynchronized;
 
@@ -216,40 +255,69 @@ public static class XamlWriter
         {
             base.WriteStartElement(prefix, localName, ns);
             var startedElement = this.MoveToNextElement(localName);
-            this.elementFormatting = startedElement != null
+            var elementFormatting = startedElement != null
                 ? startedElement.Annotation<ElementFormatting>() ?? ElementFormatting.Capture(startedElement, null)
                 : null;
-            this.attributes = this.elementFormatting != null ? startedElement!.Attributes().ToImmutableArray() : Array.Empty<XAttribute>();
+            var tagEndSeparator = default(string);
+            var rawValues = default(IReadOnlyList<string?>);
+            this.attributeSeparators = elementFormatting != null
+                ? elementFormatting.GetAttributeSeparators(
+                    startedElement!.Attributes().ToImmutableArray(),
+                    out tagEndSeparator,
+                    out rawValues)
+                : Array.Empty<string?>();
+            this.attributeRawValues = rawValues ?? Array.Empty<string?>();
             this.attributeIndex = 0;
-            this.elementStack.Push(startedElement);
+
+            // An element with content is ended by a full end tag, which the xml writer does not precede by a space,
+            // so there is nothing to replace and the separator only applies to an empty element.
+            this.tagEndSeparators.Push(startedElement is { IsEmpty: true } ? tagEndSeparator : null);
         }
 
         public override void WriteStartAttribute(string? prefix, string localName, string? ns)
         {
-            if (this.elementFormatting != null && this.attributeIndex < this.attributes.Count)
+            if (this.attributeIndex < this.attributeSeparators.Count)
             {
-                var separator = this.elementFormatting.TryGetAttributeSeparator(this.attributes[this.attributeIndex].Name)
-                                ?? this.elementFormatting.AddedAttributeSeparator;
+                var separator = this.attributeSeparators[this.attributeIndex];
                 if (separator != null && separator != SingleSpace)
                 {
                     this.separatorTextWriter.ReplaceNextSpace(separator);
                 }
             }
 
+            this.pendingRawValue = this.attributeIndex < this.attributeRawValues.Count
+                ? this.attributeRawValues[this.attributeIndex]
+                : null;
             this.attributeIndex++;
             base.WriteStartAttribute(prefix, localName, ns);
         }
 
+        public override void WriteString(string? text)
+        {
+            // The xml parser replaced the whitespace within the value by single spaces, so a value that spanned lines
+            // is written back as it was, which keeps both the line count and the columns of what follows it.
+            if (this.pendingRawValue != null && text != null && ElementFormatting.NormalizeValue(this.pendingRawValue) == text)
+            {
+                this.WriteRaw(this.pendingRawValue);
+                this.pendingRawValue = null;
+                return;
+            }
+
+            base.WriteString(text);
+        }
+
+        public override void WriteEndAttribute()
+        {
+            this.pendingRawValue = null;
+            base.WriteEndAttribute();
+        }
+
         public override void WriteEndElement()
         {
-            var endedElement = this.PopElement();
-            if (endedElement != null && endedElement.IsEmpty)
+            var tagEndSeparator = this.PopElement();
+            if (tagEndSeparator != null)
             {
-                var selfClosingSeparator = endedElement.Annotation<ElementFormatting>()?.SelfClosingSeparator;
-                if (selfClosingSeparator != null)
-                {
-                    this.separatorTextWriter.ReplaceNextSpace(selfClosingSeparator);
-                }
+                this.separatorTextWriter.ReplaceNextSpace(tagEndSeparator);
             }
 
             base.WriteEndElement();
@@ -284,12 +352,13 @@ public static class XamlWriter
             return nextElement;
         }
 
-        private XElement? PopElement()
+        private string? PopElement()
         {
-            var poppedElement = this.elementStack.Count > 0 ? this.elementStack.Pop() : null;
-            this.elementFormatting = null;
-            this.attributes = Array.Empty<XAttribute>();
-            return poppedElement;
+            var tagEndSeparator = this.tagEndSeparators.Count > 0 ? this.tagEndSeparators.Pop() : null;
+            this.attributeSeparators = Array.Empty<string?>();
+            this.attributeRawValues = Array.Empty<string?>();
+            this.pendingRawValue = null;
+            return tagEndSeparator;
         }
     }
 }

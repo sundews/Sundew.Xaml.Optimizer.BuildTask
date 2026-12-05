@@ -8,6 +8,7 @@
 namespace Sundew.Xaml.Optimizer.BuildTask.Tests;
 
 using System.IO;
+using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Xml.Linq;
@@ -46,6 +47,8 @@ public class XamlWriterTests
             </Grid>
         </UserControl>
         """;
+
+    private const string MultiLineValueView = "<UserControl xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\">\n    <TextBlock Text=\"first\nsecond\"\n               Padding=\"4\"\n               Margin=\"8\" />\n</UserControl>";
 
     private const string TabbedView = "<UserControl xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"\n\t\t\txmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"\n\t\t\tx:Class=\"Test.View\">\n\t<Grid />\n</UserControl>";
 
@@ -116,6 +119,7 @@ public class XamlWriterTests
     [Test]
     [Arguments(AlignedView)]
     [Arguments(TabbedView)]
+    [Arguments(MultiLineValueView)]
     public async Task Save_WhenTheDocumentIsUnchanged_ThenTheStagedXamlIsIdenticalToTheSource(string source)
     {
         using var testDirectory = new TestDirectory();
@@ -129,8 +133,9 @@ public class XamlWriterTests
     }
 
     /// <summary>
-    /// An attribute added by an optimizer has no formatting of its own, so it follows the formatting of the element it
-    /// is added to rather than extending the last line of a multi line start tag.
+    /// An attribute an optimizer added has no formatting of its own, so it is separated by a single space and extends
+    /// the line it is added to. A line of its own would shift every line below it, and the xaml compiler reports the
+    /// line numbers of the staged xaml in its errors and in the exceptions thrown at runtime.
     /// </summary>
     [Test]
     public async Task Save_WhenTheDocumentIsOptimized_ThenOnlyTheOptimizedPartsChange()
@@ -146,12 +151,106 @@ public class XamlWriterTests
         var stagedPath = XamlWriter.Save(xDocument, testDirectory.ProjectDirectory, "Staged.xaml");
 
         var expected = text.Replace("\r\n", XamlWriter.LineEnding)
-            .Replace(
-                "x:Class=\"Test.View\">",
-                "x:Class=\"Test.View\"" + XamlWriter.LineEnding + "             xmlns:sx=\"http://sundew.dev/xaml\">")
+            .Replace("x:Class=\"Test.View\">", "x:Class=\"Test.View\" xmlns:sx=\"http://sundew.dev/xaml\">")
             .Replace("<Grid Margin=\"8\">", "<sx:Grid Margin=\"8\">")
             .Replace("</Grid>", "</sx:Grid>");
         File.ReadAllText(stagedPath).Should().Be(expected);
+    }
+
+    /// <summary>
+    /// An optimizer inserts a namespace declaration among the existing attributes by replacing all of them, which
+    /// leaves the replaced attributes without line info, so the formatting is looked up by attribute name rather than
+    /// by position.
+    /// </summary>
+    [Test]
+    public async Task Save_WhenANamespaceIsInsertedBetweenTheAttributes_ThenTheLineCountIsUnchanged()
+    {
+        using var testDirectory = new TestDirectory();
+        var sourcePath = testDirectory.CreateFile("View.xaml", AlignedView);
+        var text = await FileHelper.ReadAllTextAsync(sourcePath);
+        var xDocument = Parse(text);
+        var attributes = xDocument.Root!.Attributes().ToList();
+        attributes.Insert(1, new XAttribute(XNamespace.Xmlns + "sx", "http://sundew.dev/xaml"));
+        xDocument.Root!.ReplaceAttributes(attributes);
+
+        var stagedPath = XamlWriter.Save(xDocument, testDirectory.ProjectDirectory, "Staged.xaml");
+
+        var staged = File.ReadAllText(stagedPath);
+        var expected = text.Replace("\r\n", XamlWriter.LineEnding)
+            .Replace(
+                "xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"",
+                "xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:sx=\"http://sundew.dev/xaml\"");
+        staged.Should().Be(expected);
+        staged.Split(XamlWriter.LineEnding).Length.Should().Be(text.Replace("\r\n", XamlWriter.LineEnding).Split(XamlWriter.LineEnding).Length);
+    }
+
+    /// <summary>
+    /// An optimizer that removes an attribute occupying a line of its own leaves the line empty, so that the lines
+    /// below it keep their line numbers.
+    /// </summary>
+    [Test]
+    public async Task Save_WhenAnAttributeOnALineOfItsOwnIsRemoved_ThenTheLineCountIsUnchanged()
+    {
+        using var testDirectory = new TestDirectory();
+        var sourcePath = testDirectory.CreateFile("View.xaml", AlignedView);
+        var text = await FileHelper.ReadAllTextAsync(sourcePath);
+        var xDocument = Parse(text);
+        var presentation = xDocument.Root!.Name.Namespace;
+        var textBlock = xDocument.Root!.Element(presentation + "Grid")!.Element(presentation + "TextBlock")!;
+        textBlock.Attribute("TextAlignment")!.Remove();
+        textBlock.Attribute("Margin")!.Remove();
+
+        var stagedPath = XamlWriter.Save(xDocument, testDirectory.ProjectDirectory, "Staged.xaml");
+
+        var staged = File.ReadAllText(stagedPath);
+        staged.Should().Contain(Lines(
+            "        <TextBlock Grid.Row=\"0\"",
+            "                   Text=\"Error\"",
+            "                   />"));
+        staged.Split(XamlWriter.LineEnding).Length.Should().Be(text.Replace("\r\n", XamlWriter.LineEnding).Split(XamlWriter.LineEnding).Length);
+    }
+
+    /// <summary>
+    /// The line endings within a value are lost while parsing just as the whitespace within a start tag is, so they
+    /// are carried over too when an optimizer removes the attribute that held them.
+    /// </summary>
+    [Test]
+    public async Task Save_WhenAnAttributeWithAMultiLineValueIsRemoved_ThenTheLineCountIsUnchanged()
+    {
+        using var testDirectory = new TestDirectory();
+        var sourcePath = testDirectory.CreateFile("View.xaml", MultiLineValueView);
+        var text = await FileHelper.ReadAllTextAsync(sourcePath);
+        var xDocument = Parse(text);
+        var textBlock = xDocument.Root!.Elements().First();
+        textBlock.Attribute("Text")!.Remove();
+
+        var stagedPath = XamlWriter.Save(xDocument, testDirectory.ProjectDirectory, "Staged.xaml");
+
+        var staged = File.ReadAllText(stagedPath);
+        staged.Should().Contain(Lines(
+            "    <TextBlock",
+            string.Empty,
+            "               Padding=\"4\""));
+        staged.Split(XamlWriter.LineEnding).Length.Should().Be(text.Replace("\r\n", XamlWriter.LineEnding).Split(XamlWriter.LineEnding).Length);
+    }
+
+    /// <summary>
+    /// A value an optimizer changed is no longer the value the original xaml held, so it is written as it now stands,
+    /// which is the one case where a start tag does not keep its number of lines.
+    /// </summary>
+    [Test]
+    public async Task Save_WhenAMultiLineValueIsChanged_ThenTheNewValueIsWritten()
+    {
+        using var testDirectory = new TestDirectory();
+        var sourcePath = testDirectory.CreateFile("View.xaml", MultiLineValueView);
+        var text = await FileHelper.ReadAllTextAsync(sourcePath);
+        var xDocument = Parse(text);
+        var textBlock = xDocument.Root!.Elements().First();
+        textBlock.SetAttributeValue("Text", "{Binding ErrorMessage}");
+
+        var stagedPath = XamlWriter.Save(xDocument, testDirectory.ProjectDirectory, "Staged.xaml");
+
+        File.ReadAllText(stagedPath).Should().Contain("<TextBlock Text=\"{Binding ErrorMessage}\"");
     }
 
     [Test]
@@ -167,6 +266,59 @@ public class XamlWriterTests
         var stagedPath = XamlWriter.Save(xDocument, testDirectory.ProjectDirectory, "Staged.xaml");
 
         File.ReadAllText(stagedPath).Should().Be(text.Replace("\r\n", XamlWriter.LineEnding));
+    }
+
+    /// <summary>
+    /// The tag end of an element with content follows the last attribute directly, so the whitespace before it is
+    /// inserted rather than taking the place of a space the xml writer would have written.
+    /// </summary>
+    [Test]
+    public async Task Save_WhenTheTagEndOfAnElementWithContentIsOnALineOfItsOwn_ThenItIsPreserved()
+    {
+        using var testDirectory = new TestDirectory();
+        var sourcePath = testDirectory.CreateFile("View.xaml", Lines(
+            "<UserControl xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\">",
+            "    <Grid Margin=\"8\"",
+            "          >",
+            "        <TextBlock Text=\"Error\" />",
+            "    </Grid>",
+            "</UserControl>"));
+        var text = await FileHelper.ReadAllTextAsync(sourcePath);
+        var xDocument = Parse(text);
+
+        var stagedPath = XamlWriter.Save(xDocument, testDirectory.ProjectDirectory, "Staged.xaml");
+
+        File.ReadAllText(stagedPath).Should().Be(text.Replace("\r\n", XamlWriter.LineEnding));
+    }
+
+    /// <summary>
+    /// An element with content whose attributes were all removed has no attribute left to carry their line endings,
+    /// so they are carried over to the tag end instead.
+    /// </summary>
+    [Test]
+    public async Task Save_WhenEveryAttributeOfAnElementWithContentIsRemoved_ThenTheLineCountIsUnchanged()
+    {
+        using var testDirectory = new TestDirectory();
+        var sourcePath = testDirectory.CreateFile("View.xaml", Lines(
+            "<UserControl xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\">",
+            "    <Grid Margin=\"8\"",
+            "          Tag=\"Removed\">",
+            "        <TextBlock Text=\"Error\" />",
+            "    </Grid>",
+            "</UserControl>"));
+        var text = await FileHelper.ReadAllTextAsync(sourcePath);
+        var xDocument = Parse(text);
+        var grid = xDocument.Root!.Elements().First();
+        grid.Attribute("Margin")!.Remove();
+        grid.Attribute("Tag")!.Remove();
+
+        var stagedPath = XamlWriter.Save(xDocument, testDirectory.ProjectDirectory, "Staged.xaml");
+
+        var staged = File.ReadAllText(stagedPath);
+        staged.Should().Contain(Lines(
+            "    <Grid",
+            "          >"));
+        staged.Split(XamlWriter.LineEnding).Length.Should().Be(text.Replace("\r\n", XamlWriter.LineEnding).Split(XamlWriter.LineEnding).Length);
     }
 
     [Test]
@@ -201,6 +353,11 @@ public class XamlWriterTests
         var stagedPath = XamlWriter.Save(xDocument, testDirectory.ProjectDirectory, "Staged.xaml");
 
         File.ReadAllText(stagedPath).Should().Contain("\n   x:Class=\"Test.View\">");
+    }
+
+    private static string Lines(params string[] lines)
+    {
+        return string.Join(XamlWriter.LineEnding, lines);
     }
 
     private static XDocument Parse(string text)

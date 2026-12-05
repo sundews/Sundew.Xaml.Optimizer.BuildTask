@@ -75,6 +75,27 @@ internal sealed class XamlSourceText
     }
 
     /// <summary>
+    /// Gets the text of the value of the attribute at the specified position, as it stands in the original xaml.
+    /// <para>
+    /// Xml replaces the whitespace within an attribute value by single spaces while parsing, so the text of a value
+    /// that spans lines cannot be recovered from the document either.
+    /// </para>
+    /// </summary>
+    /// <param name="lineNumber">The one based line number of the attribute.</param>
+    /// <param name="linePosition">The one based line position of the attribute.</param>
+    /// <returns>The value text or <c>null</c> if the attribute could not be found.</returns>
+    public string? TryGetRawValue(int lineNumber, int linePosition)
+    {
+        if (!this.TryGetOffset(lineNumber, linePosition, out var offset)
+            || !this.TryGetAttributeValue(offset, out var valueStart, out var valueEnd))
+        {
+            return null;
+        }
+
+        return NormalizeLineEndings(this.text.Substring(valueStart, valueEnd - valueStart));
+    }
+
+    /// <summary>
     /// Gets the end of the tag that starts at the specified position.
     /// </summary>
     /// <param name="lineNumber">The one based line number of the element name.</param>
@@ -168,26 +189,40 @@ internal sealed class XamlSourceText
 
     private int TryGetAttributeEnd(int offset)
     {
+        return this.TryGetAttributeValue(offset, out _, out var valueEnd) ? valueEnd + 1 : NotFound;
+    }
+
+    private bool TryGetAttributeValue(int offset, out int valueStart, out int valueEnd)
+    {
+        valueStart = NotFound;
+        valueEnd = NotFound;
         offset = this.GetNameEnd(offset);
         offset = this.SkipWhitespace(offset);
         if (offset >= this.text.Length || this.text[offset] != EqualsSign)
         {
-            return NotFound;
+            return false;
         }
 
         offset = this.SkipWhitespace(offset + 1);
         if (offset >= this.text.Length || (this.text[offset] != DoubleQuote && this.text[offset] != SingleQuote))
         {
-            return NotFound;
+            return false;
         }
 
         var quote = this.text[offset++];
+        valueStart = offset;
         while (offset < this.text.Length && this.text[offset] != quote)
         {
             offset++;
         }
 
-        return offset < this.text.Length ? offset + 1 : NotFound;
+        if (offset >= this.text.Length)
+        {
+            return false;
+        }
+
+        valueEnd = offset;
+        return true;
     }
 
     private int SkipWhitespace(int offset)
