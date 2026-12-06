@@ -258,20 +258,27 @@ public static class XamlWriter
             var elementFormatting = startedElement != null
                 ? startedElement.Annotation<ElementFormatting>() ?? ElementFormatting.Capture(startedElement, null)
                 : null;
+            var isEmptyElement = startedElement is { IsEmpty: true };
             var tagEndSeparator = default(string);
             var rawValues = default(IReadOnlyList<string?>);
             this.attributeSeparators = elementFormatting != null
                 ? elementFormatting.GetAttributeSeparators(
                     startedElement!.Attributes().ToImmutableArray(),
+                    isEmptyElement,
                     out tagEndSeparator,
                     out rawValues)
                 : Array.Empty<string?>();
             this.attributeRawValues = rawValues ?? Array.Empty<string?>();
             this.attributeIndex = 0;
 
-            // An element with content is ended by a full end tag, which the xml writer does not precede by a space,
-            // so there is nothing to replace and the separator only applies to an empty element.
-            this.tagEndSeparators.Push(startedElement is { IsEmpty: true } ? tagEndSeparator : null);
+            // The tag end of an empty element is written by the end element as " />", so the separator replaces that
+            // space, while the tag end of an element with content is written once the content starts, right after
+            // the last attribute, so the separator is inserted before it.
+            this.tagEndSeparators.Push(isEmptyElement ? tagEndSeparator : null);
+            if (!isEmptyElement && !string.IsNullOrEmpty(tagEndSeparator))
+            {
+                this.separatorTextWriter.InsertBeforeTagEnd(tagEndSeparator!);
+            }
         }
 
         public override void WriteStartAttribute(string? prefix, string localName, string? ns)
@@ -289,6 +296,7 @@ public static class XamlWriter
                 ? this.attributeRawValues[this.attributeIndex]
                 : null;
             this.attributeIndex++;
+            this.separatorTextWriter.IsWritingAttribute = true;
             base.WriteStartAttribute(prefix, localName, ns);
         }
 
@@ -310,6 +318,7 @@ public static class XamlWriter
         {
             this.pendingRawValue = null;
             base.WriteEndAttribute();
+            this.separatorTextWriter.IsWritingAttribute = false;
         }
 
         public override void WriteEndElement()
