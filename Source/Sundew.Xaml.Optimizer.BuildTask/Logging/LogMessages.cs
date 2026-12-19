@@ -38,4 +38,14 @@ internal static class LogMessages
     public const string FileNotDeleted = "SXO > Could not delete the file: {0}, reason: {1}";
 
     public const string DirectoryNotDeleted = "SXO > Could not delete the directory: {0}, reason: {1}";
+
+    public const string NoOptimizerEnabled = "SXO > No optimizer is enabled: no .sxos file enables one and no Sxo item declares EnabledByDefault";
+
+    public const string AnalysisOnly = "SXO > Design-time build: running the optimizers that opted in to analysis, without staging any file";
+
+    public const string StaleStagedFileRemoved = "SXO > Removed the stale staged file: {0}";
+
+    public const string LineCountChangedCode = "SXO0001";
+
+    public const string LineCountChanged = "SXO > The optimized xaml has {0} lines, where the source has {1}. Optimizers must keep the line count, so that compiler messages, debugging and XAML Hot Reload map to the right line. Optimized by: {2}";
 }

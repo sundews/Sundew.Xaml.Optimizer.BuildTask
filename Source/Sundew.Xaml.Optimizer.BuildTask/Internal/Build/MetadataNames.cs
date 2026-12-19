@@ -32,4 +32,14 @@ internal static class MetadataNames
     public const string FusionName = "FusionName";
 
     public const string Aliases = "Aliases";
+
+    /// <summary>
+    /// The Sxo item metadata that enables all optimizers of the assembly without a .sxos file.
+    /// </summary>
+    public const string EnabledByDefault = "EnabledByDefault";
+
+    /// <summary>
+    /// The Sxo item metadata that lets the optimizers of the assembly run for analysis in design-time builds.
+    /// </summary>
+    public const string DesignTimeAnalysis = "DesignTimeAnalysis";
 }

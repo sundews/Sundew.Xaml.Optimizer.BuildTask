@@ -10,3 +10,5 @@ This project contains a MSBuild task that can be used to optimize XAML files at 
 
 ## Creating custom optimizers
 To implement a XamlOptimizer refer to: [Sundew.Xaml.Optimization](https://github.com/sundews/Sundew.Xaml.Optimization)
+
+Optimizers must keep the line count of a xaml file (the columns may change), so that compiler messages, debugging and XAML Hot Reload map to the right line. The build task reports a change as warning SXO0001. To report it as a message instead, add `"LineCountChange": "Info"` to a .sxos file. If any .sxos file sets `"Warning"`, it stays a warning.

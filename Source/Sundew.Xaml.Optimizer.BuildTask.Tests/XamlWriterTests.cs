@@ -111,6 +111,23 @@ public class XamlWriterTests
     }
 
     [Test]
+    public async Task Save_WhenTheStagedXamlIsUnchanged_ThenTheStagedFileKeepsItsTimestamp()
+    {
+        using var testDirectory = new TestDirectory();
+        var sourcePath = testDirectory.CreateFile("Source.xaml", string.Format(SingleLineRoot, "\n"));
+        var xDocument = XDocument.Parse(
+            await FileHelper.ReadAllTextAsync(sourcePath),
+            LoadOptions.PreserveWhitespace | LoadOptions.SetLineInfo);
+        var stagedPath = XamlWriter.Save(xDocument, testDirectory.ProjectDirectory, "Staged.xaml");
+        var past = new System.DateTime(2020, 1, 1, 0, 0, 0, System.DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(stagedPath, past);
+
+        XamlWriter.Save(xDocument, testDirectory.ProjectDirectory, "Staged.xaml");
+
+        File.GetLastWriteTimeUtc(stagedPath).Should().Be(past);
+    }
+
+    [Test]
     public void LineEnding_ThenItIsALineFeed()
     {
         XamlWriter.LineEnding.Should().Be("\n");

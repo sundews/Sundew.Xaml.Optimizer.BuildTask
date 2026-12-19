@@ -148,7 +148,7 @@ internal sealed class MarkupCompileStateTracker
                 Directory.CreateDirectory(directory);
             }
 
-            File.WriteAllLines(this.stateFilePath, stagedFiles.ToArray());
+            FileHelper.WriteAllLinesIfChanged(this.stateFilePath, stagedFiles);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

@@ -64,9 +64,11 @@ public sealed class XamlOptimizerTask : Task
     public string? TargetPlatformIdentifier { get; set; }
 
     /// <summary>Gets or sets the solution directory.</summary>
-    /// <value>The solution directory.</value>
-    [Required]
-    public required string SolutionDirectory { get; set; }
+    /// <value>
+    /// The solution directory, which is empty or *Undefined* when the project is built on its own, in which case the
+    /// nearest directory above the project with a solution file is used.
+    /// </value>
+    public string? SolutionDirectory { get; set; }
 
     /// <summary>Gets or sets the project directory.
     /// </summary>
@@ -196,6 +198,13 @@ public sealed class XamlOptimizerTask : Task
     /// Gets or sets a value indicating whether warnings are treated as errors.
     /// </summary>
     public bool TreatWarningsAsErrors { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether only diagnostics are wanted, as in a design-time build.
+    /// Only the optimizers of Sxo items with DesignTimeAnalysis="true" run, nothing is staged or written, and every
+    /// output is empty, so the project keeps its source xaml.
+    /// </summary>
+    public bool AnalyzeOnly { get; set; }
 
     /// <summary>
     /// Gets the optimized Avalonia Xaml.
@@ -351,26 +360,27 @@ public sealed class XamlOptimizerTask : Task
                 this.IntermediateOutputPath,
                 this.SxoIntermediateOutputPath);
             this.Log.LogMessage(MessageImportance.Normal, LogMessages.StagingDirectoryResolved, pivot, stagingDirectory.FullName);
-            if (stagingDirectory.Exists)
+            if (this.AnalyzeOnly)
             {
-                try
-                {
-                    stagingDirectory.Delete(true);
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                {
-                    // Leftovers in the staging directory are stale input for the markup compiler, so make the failure visible.
-                    this.Log.LogMessage(MessageImportance.High, LogMessages.StagingDirectoryNotCleaned, stagingDirectory.FullName, e.Message);
-                }
+                this.Log.LogMessage(MessageImportance.Normal, LogMessages.AnalysisOnly);
             }
 
+            // The staging directory is no longer emptied up front: a staged file that is rewritten with the same content
+            // keeps its timestamp, so that the markup compiler and csc see no change, and the files this build did not
+            // stage are removed afterwards by RemoveStaleStagedFiles.
             var sxoSettings = new SettingsProvider(logger).GetSettings(this.ProjectDirectory);
             var xamlOptimizerPaths = this.Optimizers
-                .Select(x => (x.ItemSpec, System.Reflection.AssemblyName.GetAssemblyName(x.ItemSpec))).ToArray();
+                .GroupBy(x => Path.GetFullPath(x.ItemSpec), StringComparer.OrdinalIgnoreCase)
+                .Select(x => new OptimizerAssembly(
+                    x.Key,
+                    System.Reflection.AssemblyName.GetAssemblyName(x.Key),
+                    x.Any(item => IsTrue(item.GetMetadata(MetadataNames.EnabledByDefault))),
+                    x.Any(item => IsTrue(item.GetMetadata(MetadataNames.DesignTimeAnalysis)))))
+                .ToArray();
             var searchPaths = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)?.ToEnumerable()
                 .WhereNotNull().ToArray() ?? [];
             using (var assemblyResolver =
-                   new AssemblyResolver(searchPaths, xamlOptimizerPaths, new OverriddenAssemblyProvider()))
+                   new AssemblyResolver(searchPaths, xamlOptimizerPaths.Select(x => (x.Path, x.AssemblyName)).ToArray(), new OverriddenAssemblyProvider()))
             {
                 this.Optimize(
                     xamlPlatformInfo,
@@ -383,12 +393,16 @@ public sealed class XamlOptimizerTask : Task
                     assemblyResolver);
             }
 
-            this.EvictOrphanedMarkupCompileOutput(stagingDirectory);
+            if (!this.AnalyzeOnly)
+            {
+                this.RemoveStaleStagedFiles(stagingDirectory);
+                this.EvictOrphanedMarkupCompileOutput(stagingDirectory);
+            }
         }
         catch (XamlOptimizerException e)
         {
             this.LogXamlOptimizerException(e);
-            return false;
+            return !this.Log.HasLoggedErrors;
         }
         catch (AggregateException aggregateException)
         {
@@ -400,20 +414,24 @@ public sealed class XamlOptimizerTask : Task
                 }
                 else
                 {
-                    this.Log.LogErrorFromException(innerException, true, true, null);
+                    this.LogException(innerException);
                 }
             }
 
-            return false;
+            return !this.Log.HasLoggedErrors;
         }
         catch (Exception e)
         {
-            this.Log.LogErrorFromException(e, true, true, null);
-            return false;
+            this.LogException(e);
+            return !this.Log.HasLoggedErrors;
         }
 
         this.Log.LogMessage(MessageImportance.Normal, LogMessages.OptimizationCompleted);
-        return true;
+
+        // An optimizer reports its findings as diagnostics. An error among them has to fail the task, so that the build
+        // stops here rather than in the markup compiler or csc, with errors about the staged xaml or none at all.
+        // A design-time analysis logs no errors (see DiagnosticSeverityResolver), so it never fails the design-time build.
+        return !this.Log.HasLoggedErrors;
     }
 
     private static async System.Threading.Tasks.Task AddAdditionalFiles(
@@ -460,6 +478,11 @@ public sealed class XamlOptimizerTask : Task
         }
     }
 
+    private static bool IsTrue(string? value)
+    {
+        return string.Equals(value?.Trim(), bool.TrueString, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static List<TaskItemChanges>? GetTaskItems(
         XamlFileChange xamlFileChange,
         ApplicationXamlItems<List<TaskItemChanges>> applicationXamlTaskItems)
@@ -495,7 +518,7 @@ public sealed class XamlOptimizerTask : Task
         TaskItemLazyList<AssemblyReference> assemblyReferences,
         DirectoryInfo stagingDirectory,
         IReadOnlyCollection<SxoSettings> sxoSettings,
-        IReadOnlyList<(string Path, AssemblyName AssemblyName)> xamlOptimizerAssemblies,
+        IReadOnlyList<OptimizerAssembly> xamlOptimizerAssemblies,
         AssemblyResolver assemblyResolver)
     {
         var pages = this.Pages.Select((x, i) => new TaskItemFileReference(x, BuildAction.Page));
@@ -530,11 +553,18 @@ public sealed class XamlOptimizerTask : Task
                     applicationXamlItems.ApplicationDefinition),
             this.MaxParallelization.HasValue && int.TryParse(this.MaxParallelization, out var maxParallelization) ? maxParallelization : Environment.ProcessorCount);
 
-        var projectInfo = new ProjectInfo(this.AssemblyName, this.RootNamespace, new DirectoryInfo(this.ProjectDirectory), new DirectoryInfo(this.SolutionDirectory), stagingDirectory, assemblyReferences, compiles, xamlFileProvider, this.Debug);
+        var projectInfo = new ProjectInfo(this.AssemblyName, this.RootNamespace, new DirectoryInfo(this.ProjectDirectory), new DirectoryInfo(SolutionDirectoryResolver.Resolve(this.SolutionDirectory, this.ProjectDirectory)), stagingDirectory, assemblyReferences, compiles, xamlFileProvider, this.Debug);
         var xamlOptimizers = xamlOptimizerFactory
-            .CreateXamlOptimizers(assemblyResolver, xamlPlatformInfo, xamlOptimizerAssemblies, sxoSettings)
+            .CreateXamlOptimizers(assemblyResolver, xamlPlatformInfo, xamlOptimizerAssemblies, sxoSettings, this.AnalyzeOnly)
             .ToArray();
+        if (xamlOptimizers.Length == 0 && !this.AnalyzeOnly)
+        {
+            this.Log.LogMessage(MessageImportance.Normal, LogMessages.NoOptimizerEnabled);
+        }
+
         var stopwatch = new Stopwatch();
+        var lineCountChangeReporting = LineCountChangeReportingResolver.Resolve(sxoSettings);
+        var updatingOptimizers = new System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Concurrent.ConcurrentQueue<string>>(StringComparer.OrdinalIgnoreCase);
         var optimizationResults = xamlOptimizers.SelectAsync(async xamlOptimizer =>
         {
             try
@@ -542,7 +572,7 @@ public sealed class XamlOptimizerTask : Task
                 stopwatch.Restart();
                 var optimizationResult =
                     await xamlOptimizer.OptimizeAsync(xamlFileProvider.XamlFiles, xamlPlatformInfo, projectInfo);
-                if (optimizationResult.IsSuccess)
+                if (optimizationResult.IsSuccess && !this.AnalyzeOnly)
                 {
                     this.Log.LogMessage(MessageImportance.Normal, LogMessages.ItemsOptimized, xamlOptimizer.GetType().Name, stopwatch.Elapsed);
                     await AddAdditionalFiles(optimizationResult.AdditionalFiles, newItems).ConfigureAwait(false);
@@ -553,6 +583,11 @@ public sealed class XamlOptimizerTask : Task
                 }
 
                 this.ReportDiagnostics(optimizationResult.XamlDiagnostics, xamlOptimizer);
+                foreach (var xamlFileChange in optimizationResult.XamlFileChanges.Where(x => x.Action == XamlFileAction.Update))
+                {
+                    updatingOptimizers.GetOrAdd(xamlFileChange.File.Reference.Path, _ => new System.Collections.Concurrent.ConcurrentQueue<string>()).Enqueue(xamlOptimizer.GetType().Name);
+                }
+
                 return optimizationResult;
             }
             catch (AggregateException aggregateException)
@@ -574,7 +609,7 @@ public sealed class XamlOptimizerTask : Task
                 () => new List<TaskItemChanges>());
 
         var xamlFileChanges = new HashSet<XamlFileChange>(new XamlFileChangeIdentityEqualityComparer());
-        foreach (var xamlFileChange in optimizationResults.Reverse().SelectMany(x => x.XamlFileChanges))
+        foreach (var xamlFileChange in this.AnalyzeOnly ? Enumerable.Empty<XamlFileChange>() : optimizationResults.Reverse().SelectMany(x => x.XamlFileChanges))
         {
             xamlFileChanges.Add(xamlFileChange);
         }
@@ -604,6 +639,11 @@ public sealed class XamlOptimizerTask : Task
                         xamlFileChange.File.Document,
                         stagingDirectory.FullName,
                         optimizedPath);
+                    this.VerifyLineCount(
+                        xamlFileChange.File.Reference.Path,
+                        optimizedXamlFilePath,
+                        lineCountChangeReporting,
+                        updatingOptimizers.TryGetValue(xamlFileChange.File.Reference.Path, out var optimizerNames) ? optimizerNames.ToArray() : []);
                     if (xamlFileChange.File.Reference is TaskItemFileReference taskItemFileReference)
                     {
                         var oldTaskItem = taskItemFileReference.TaskItem;
@@ -639,6 +679,55 @@ public sealed class XamlOptimizerTask : Task
         this.NewAdditionalFiles = newItems.AdditionalFileItems.ToArray();
     }
 
+    /// <summary>
+    /// Removes the files in the staging directory that this build did not stage, such as the staged copy of a xaml file
+    /// that was removed, moved or is no longer changed by any optimizer. The staged files are not removed up front, as
+    /// that would give every build new timestamps and with them a markup compile, csc and ILC run.
+    /// </summary>
+    private void RemoveStaleStagedFiles(DirectoryInfo stagingDirectory)
+    {
+        stagingDirectory.Refresh();
+        if (!stagingDirectory.Exists)
+        {
+            return;
+        }
+
+        var stagedFiles = new HashSet<string>(
+            new[]
+                {
+                    this.OptimizedPages, this.OptimizedAvaloniaXaml, this.OptimizedMauiXaml, this.OptimizedEmbeddedXamlResources,
+                    this.OptimizedApplicationDefinitions, this.NewPages, this.NewAvaloniaXaml, this.NewMauiXaml, this.NewEmbeddedResources,
+                    this.NewCompiles, this.NewAdditionalFiles,
+                }
+                .SelectMany(x => x ?? [])
+                .Select(x => Path.GetFullPath(x.ItemSpec)),
+            StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var file in stagingDirectory.EnumerateFiles("*", SearchOption.AllDirectories).ToArray())
+            {
+                if (!stagedFiles.Contains(file.FullName))
+                {
+                    file.Delete();
+                    this.Log.LogMessage(MessageImportance.Low, LogMessages.StaleStagedFileRemoved, file.FullName);
+                }
+            }
+
+            foreach (var directory in stagingDirectory.EnumerateDirectories("*", SearchOption.AllDirectories).OrderByDescending(x => x.FullName.Length).ToArray())
+            {
+                if (!directory.EnumerateFileSystemInfos().Any())
+                {
+                    directory.Delete();
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Leftovers in the staging directory are not inputs of anything, as only the staged items are handed on.
+            this.Log.LogMessage(MessageImportance.High, LogMessages.StagingDirectoryNotCleaned, stagingDirectory.FullName, e.Message);
+        }
+    }
+
     private void EvictOrphanedMarkupCompileOutput(DirectoryInfo stagingDirectory)
     {
         var obsoleteStagingDirectory = StagingDirectoryProvider.GetObsoleteDirectory(this.IntermediateOutputPath);
@@ -662,6 +751,63 @@ public sealed class XamlOptimizerTask : Task
                 .Evict(stagedFilePaths, obsoleteStagingDirectory);
     }
 
+    /// <summary>
+    /// Reports when the staged xaml does not have the line count of its source. The markup compiler, the debugger and
+    /// XAML Hot Reload report and find elements by their line in the source file, so an optimizer must keep every
+    /// element on its line; the columns may change. A .sxos file can set "LineCountChange" to "Info" to report it as a
+    /// message instead of a warning.
+    /// </summary>
+    private void VerifyLineCount(string sourcePath, string stagedPath, LineCountChangeReporting lineCountChangeReporting, IEnumerable<string> optimizerNames)
+    {
+        try
+        {
+            var sourceLineCount = LineCounter.Count(File.ReadAllText(sourcePath));
+            var stagedLineCount = LineCounter.Count(File.ReadAllText(stagedPath));
+            if (sourceLineCount == stagedLineCount)
+            {
+                return;
+            }
+
+            var names = string.Join(", ", optimizerNames.Distinct());
+            if (lineCountChangeReporting == LineCountChangeReporting.Info)
+            {
+                this.Log.LogMessage(
+                    null,
+                    LogMessages.LineCountChangedCode,
+                    null,
+                    sourcePath,
+                    0,
+                    0,
+                    0,
+                    0,
+                    MessageImportance.High,
+                    LogMessages.LineCountChanged,
+                    stagedLineCount,
+                    sourceLineCount,
+                    names);
+                return;
+            }
+
+            this.Log.LogWarning(
+                null,
+                LogMessages.LineCountChangedCode,
+                null,
+                sourcePath,
+                0,
+                0,
+                0,
+                0,
+                LogMessages.LineCountChanged,
+                stagedLineCount,
+                sourceLineCount,
+                names);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The check is advisory: a file that cannot be read is reported by the build steps that need it.
+        }
+    }
+
     private void AttachDebuggerIfRequested()
     {
         if (this.DebugOnError)
@@ -674,16 +820,27 @@ public sealed class XamlOptimizerTask : Task
     {
         if (xamlOptimizerException.InnerExceptions.HasAny)
         {
-            xamlOptimizerException.InnerExceptions.ForEach(x => this.Log.LogErrorFromException(x, true, true, null));
+            xamlOptimizerException.InnerExceptions.ForEach(this.LogException);
         }
+    }
+
+    private void LogException(Exception exception)
+    {
+        // A failing optimizer must not fail a design-time build either, so a design-time analysis logs it as a warning.
+        if (this.AnalyzeOnly)
+        {
+            this.Log.LogWarningFromException(exception, true);
+            return;
+        }
+
+        this.Log.LogErrorFromException(exception, true, true, null);
     }
 
     private void ReportDiagnostics(IReadOnlyCollection<XamlDiagnostic> xamlDiagnostics, IXamlOptimizer xamlOptimizer)
     {
         foreach (var xamlDiagnostic in xamlDiagnostics)
         {
-            var diagnosticSeverity = xamlDiagnostic.DiagnosticSeverity;
-            diagnosticSeverity = diagnosticSeverity == DiagnosticSeverity.Warning && this.TreatWarningsAsErrors ? DiagnosticSeverity.Error : diagnosticSeverity;
+            var diagnosticSeverity = DiagnosticSeverityResolver.Resolve(xamlDiagnostic.DiagnosticSeverity, this.TreatWarningsAsErrors, this.AnalyzeOnly);
             switch (diagnosticSeverity)
             {
                 case DiagnosticSeverity.Info:

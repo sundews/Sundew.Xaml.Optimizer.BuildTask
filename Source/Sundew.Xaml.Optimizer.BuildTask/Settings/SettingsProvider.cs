@@ -35,7 +35,6 @@ public class SettingsProvider
     /// <returns>
     /// The <see cref="IReadOnlyCollection{SxoSettings}" />.
     /// </returns>
-    /// <exception cref="InvalidOperationException">A sxo-settings.json file could not be found, based on the project path: {projectDirectory}.</exception>
     public IReadOnlyCollection<SxoSettings> GetSettings(string projectDirectory)
     {
         var directoryInfo = new DirectoryInfo(Path.Combine(projectDirectory, SxoPath));
@@ -59,8 +58,9 @@ public class SettingsProvider
             }
         }
 
-        throw new InvalidOperationException(
-            $"No .sxos files could not be found, based on the project path: {projectDirectory}");
+        // No settings file is not an error: optimizers whose Sxo item declares EnabledByDefault run without one, so a
+        // package can bring its optimizer without asking every consuming project for a settings file.
+        return [];
     }
 
     private static IReadOnlyCollection<SxoSettings> GetSettings(IEnumerable<FileInfo> settingsPath)

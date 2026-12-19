@@ -59,6 +59,40 @@ public class FileHelperTests
         File.ReadAllText(filePath).Should().Be(ShortContent);
     }
 
+    /// <summary>
+    /// A staged file is an input of the markup compiler and csc, so rewriting it with the same content would make every
+    /// build look like a change.
+    /// </summary>
+    [Test]
+    public async Task WriteAllTextAsync_WhenTheContentIsUnchanged_ThenTheFileKeepsItsTimestamp()
+    {
+        using var testDirectory = new TestDirectory();
+        var filePath = Path.Combine(testDirectory.ProjectDirectory, "Generated.g.cs");
+        (await FileHelper.WriteAllTextAsync(filePath, ShortContent)).Should().BeTrue();
+        var past = new System.DateTime(2020, 1, 1, 0, 0, 0, System.DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(filePath, past);
+
+        var written = await FileHelper.WriteAllTextAsync(filePath, ShortContent);
+
+        written.Should().BeFalse();
+        File.GetLastWriteTimeUtc(filePath).Should().Be(past);
+    }
+
+    [Test]
+    public async Task WriteAllTextAsync_WhenTheContentChanged_ThenTheFileIsWritten()
+    {
+        using var testDirectory = new TestDirectory();
+        var filePath = testDirectory.CreateFile("Generated.g.cs", "// class Shrt { }");
+        var past = new System.DateTime(2020, 1, 1, 0, 0, 0, System.DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(filePath, past);
+
+        var written = await FileHelper.WriteAllTextAsync(filePath, ShortContent);
+
+        written.Should().BeTrue();
+        File.ReadAllText(filePath).Should().Be(ShortContent);
+        File.GetLastWriteTimeUtc(filePath).Should().BeAfter(past);
+    }
+
     [Test]
     public async Task ReadAllTextAsync_ThenTheContentIsReturned()
     {

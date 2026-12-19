@@ -118,11 +118,51 @@
   </Target>
 
   <!--
+      Design-time builds: the optimizers of Sxo items with DesignTimeAnalysis="true" run for their diagnostics only.
+      Nothing is staged and no item is swapped, so the IDE keeps working with the source xaml. A failed design-time
+      build degrades IntelliSense, so the task logs the optimizers' errors, and any exception, as warnings and warnings
+      are not treated as errors; the next build reports them with their own severity. WarnAndContinue is a safety net
+      for an error that reaches msbuild anyway: it is logged as a warning and the design-time build goes on.
+      Set SxoDesignTimeAnalysis=false to turn it off.
+  -->
+  <Target Name="SxoDesignTimeAnalysis" BeforeTargets="DesignTimeMarkupCompilation;CoreCompile"
+          Condition="'@(Sxo)' != '' AND !$(DefineConstants.Contains('DISABLE_SXO')) AND '$(DesignTimeBuild)' == 'true' AND '$(SxoDesignTimeAnalysis)' != 'false'">
+    <PropertyGroup>
+      <_SxoIntermediateOutputPath>$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)'))))</_SxoIntermediateOutputPath>
+      <_SxoBaseIntermediateOutputPath>$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)'))))</_SxoBaseIntermediateOutputPath>
+    </PropertyGroup>
+    <XamlOptimizerTask
+      AnalyzeOnly="true"
+      ContinueOnError="WarnAndContinue"
+      TreatWarningsAsErrors="$(TreatWarningsAsErrors)"
+      Optimizers="@(Sxo)"
+      ReferencePaths="@(ReferencePath)"
+      PackageReferences="@(PackageReference)"
+      TargetPlatformIdentifier="$(TargetPlatformIdentifier)"
+      ApplicationDefinitions="@(ApplicationDefinition)"
+      Pages="@(Page)"
+      EmbeddedXamlResources="@(EmbeddedResource->WithMetadataValue('Extension', '.xaml'))"
+      AvaloniaXaml="@(AvaloniaXaml)"
+      MauiXaml="@(MauiXaml)"
+      Compiles="@(Compile)"
+      ProjectDirectory="$(MSBuildProjectDirectory)"
+      AssemblyName="$(AssemblyName)"
+      RootNamespace="$(RootNamespace)"
+      IntermediateOutputPath="$(_SxoIntermediateOutputPath)"
+      BaseIntermediateOutputPath="$(_SxoBaseIntermediateOutputPath)"
+      SolutionDirectory="$(SolutionDir)"
+      UseWinUI="$(UseWinUI)"
+      UseWPF="$(UseWPF)"
+      UseMaui="$(UseMaui)"
+      MaxParallelization="$(Sxo_MaxParallelization)" />
+  </Target>
+
+  <!--
       Clean only deletes the @(FileWrites) that sit under $(IntermediateOutputPath) or $(OutDir), and the staging
       directory sits beside them under $(BaseIntermediateOutputPath), so the staged xaml has to be removed here.
       The whole staging root goes, not just this build's own directory, because that directory is named by a hash
       msbuild cannot compute, and a Clean covers every inner build anyway. Each build also empties its own staging
-      directory before staging into it, so nothing accumulates between builds either way.
+      directory of the files it did not stage, so nothing accumulates between builds either way.
   -->
   <Target Name="SxoCleanStagingDirectory" AfterTargets="Clean">
     <PropertyGroup>

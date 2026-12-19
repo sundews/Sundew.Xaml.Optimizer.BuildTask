@@ -15,6 +15,7 @@ using System.Text;
 using System.Xml;
 using System.Xml.Linq;
 using Sundew.Base;
+using Sundew.Xaml.Optimizer.BuildTask.Internal;
 
 /// <summary>
 /// Optimizer for xaml files, which optimizes the use of merge resource dictionaries.
@@ -82,7 +83,10 @@ public static class XamlWriter
             Encoding = new UTF8Encoding(false),
         };
 
-        using (var streamWriter = new StreamWriter(outputPath))
+        // The xaml is rendered in memory first and only written if it differs from what is staged already, so that an
+        // unchanged staged file keeps its timestamp and the markup compiler and csc see no change.
+        var memoryStream = new MemoryStream();
+        using (var streamWriter = new StreamWriter(memoryStream, new UTF8Encoding(false)))
         using (var separatorTextWriter = new SeparatorTextWriter(streamWriter))
         using (var formattingPreservingXmlWriter = new FormattingPreservingXmlWriter(xDocument, separatorTextWriter, xmlWriterSettings))
         using (var xmlWriter = XmlWriter.Create(formattingPreservingXmlWriter, xmlWriterSettings))
@@ -91,6 +95,7 @@ public static class XamlWriter
             xmlWriter.Flush();
         }
 
+        FileHelper.WriteAllBytesIfChanged(outputPath, memoryStream.ToArray());
         return outputPath;
     }
 

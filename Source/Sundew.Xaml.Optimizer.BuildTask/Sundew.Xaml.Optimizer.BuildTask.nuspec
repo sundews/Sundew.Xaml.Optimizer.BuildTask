@@ -17,6 +17,7 @@
   <files>
     <file src="$packageFiles$\**\*.*" target=""/>
     <file src="$packageFiles$\build\*.*" target="buildCrossTargeting"/>
+    <file src="$packageFiles$\build\*.*" target="buildTransitive"/>
 	<file src="..\..\README.md" target="docs"/>
   </files>
 </package>

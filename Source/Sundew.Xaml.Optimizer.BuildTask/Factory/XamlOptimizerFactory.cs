@@ -42,31 +42,64 @@ public class XamlOptimizerFactory
         IReadOnlyList<(string Path, AssemblyName AssemblyName)> optimizationAssemblies,
         IReadOnlyCollection<SxoSettings> sxoSettings)
     {
-        var assemblies = optimizationAssemblies.Select(x => assemblyResolver.Load(x.AssemblyName, x.Path)).ToArray();
-        var exportedTypes = assemblies.SelectMany(x => x.ExportedTypes).ToArray();
-        var xamlOptimizerTypes = exportedTypes.Where(type => typeof(IXamlOptimizer).IsAssignableFrom(type))
+        return this.CreateXamlOptimizers(
+            assemblyResolver,
+            xamlPlatformInfo,
+            optimizationAssemblies.Select(x => new OptimizerAssembly(x.Path, x.AssemblyName, false, false)).ToArray(),
+            sxoSettings,
+            false);
+    }
+
+    /// <summary>Prepares the optimizers.</summary>
+    /// <param name="assemblyResolver">The assembly resolver.</param>
+    /// <param name="xamlPlatformInfo">The framework xml definitions.</param>
+    /// <param name="optimizerAssemblies">The optimizer assemblies, with what their Sxo items declare.</param>
+    /// <param name="sxoSettings">The sxo settings.</param>
+    /// <param name="isAnalysisOnly">If <c>true</c>, only the optimizers of assemblies that opted in to design-time analysis are created.</param>
+    /// <returns>The optimization runners.</returns>
+    /// <remarks>
+    /// An optimizer runs if a .sxos file enables it, as before. In addition, every optimizer of an assembly whose Sxo
+    /// item declares EnabledByDefault runs with empty settings, unless a .sxos file names it, in which case the .sxos
+    /// file decides, so that a package can bring its optimizer without any settings file in the consuming project.
+    /// </remarks>
+    internal IEnumerable<IXamlOptimizer> CreateXamlOptimizers(
+        AssemblyResolver assemblyResolver,
+        XamlPlatformInfo xamlPlatformInfo,
+        IReadOnlyList<OptimizerAssembly> optimizerAssemblies,
+        IReadOnlyCollection<SxoSettings> sxoSettings,
+        bool isAnalysisOnly)
+    {
+        var xamlOptimizerTypes = optimizerAssemblies
+            .SelectMany(optimizerAssembly => assemblyResolver.Load(optimizerAssembly.AssemblyName, optimizerAssembly.Path).ExportedTypes
+                .Where(type => typeof(IXamlOptimizer).IsAssignableFrom(type))
+                .Select(type => (Type: type, OptimizerAssembly: optimizerAssembly)))
+            .Where(x => !isAnalysisOnly || x.OptimizerAssembly.RunsInDesignTimeBuild)
             .ToList();
         foreach (var sxoSetting in sxoSettings)
         {
             foreach (var enabledOptimizer in sxoSetting.Optimizers.Where(x => x.IsEnabled))
             {
                 foreach (var xamlOptimizer in xamlOptimizerTypes
-                             .Where(x => x.Name.EndsWith(enabledOptimizer.Name))
-                             .Select(x =>
-                             {
-                                 var xamlOptimizer =
-                                     CreateXamlOptimizer(x, enabledOptimizer.Settings);
-                                 return xamlOptimizer.SupportedPlatforms.Contains(xamlPlatformInfo.XamlPlatform)
-                                     ? xamlOptimizer
-                                     : null;
-                             }))
+                             .Where(x => x.Type.Name.EndsWith(enabledOptimizer.Name))
+                             .Select(x => this.CreateIfSupported(x.Type, enabledOptimizer.Settings, xamlPlatformInfo)))
                 {
                     if (xamlOptimizer != null)
                     {
-                        this.xamlOptimizerFactoryReporter.FoundOptimizer(xamlOptimizer.GetType());
                         yield return xamlOptimizer;
                     }
                 }
+            }
+        }
+
+        var namedOptimizers = sxoSettings.SelectMany(x => x.Optimizers).Select(x => x.Name).ToArray();
+        foreach (var xamlOptimizer in xamlOptimizerTypes
+                     .Where(x => x.OptimizerAssembly.IsEnabledByDefault && x.Type is { IsAbstract: false, IsInterface: false })
+                     .Where(x => !namedOptimizers.Any(name => x.Type.Name.EndsWith(name)))
+                     .Select(x => this.CreateIfSupported(x.Type, new JObject(), xamlPlatformInfo)))
+        {
+            if (xamlOptimizer != null)
+            {
+                yield return xamlOptimizer;
             }
         }
     }
@@ -113,5 +146,17 @@ public class XamlOptimizerFactory
                 throw new NotSupportedException($"Could not create the type: {parameterInfo.ParameterType} for parameter: {parameterInfo.Name}");
             }
         }
+    }
+
+    private IXamlOptimizer? CreateIfSupported(Type type, JObject settings, XamlPlatformInfo xamlPlatformInfo)
+    {
+        var xamlOptimizer = CreateXamlOptimizer(type, settings);
+        if (!xamlOptimizer.SupportedPlatforms.Contains(xamlPlatformInfo.XamlPlatform))
+        {
+            return null;
+        }
+
+        this.xamlOptimizerFactoryReporter.FoundOptimizer(xamlOptimizer.GetType());
+        return xamlOptimizer;
     }
 }

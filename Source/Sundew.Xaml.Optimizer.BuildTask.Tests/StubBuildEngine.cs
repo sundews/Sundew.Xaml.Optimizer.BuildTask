@@ -15,6 +15,8 @@ using Microsoft.Build.Utilities;
 internal sealed class StubBuildEngine : IBuildEngine
 {
     private readonly List<string> messages = [];
+    private readonly List<string> errors = [];
+    private readonly List<string> warnings = [];
 
     public bool ContinueOnError => false;
 
@@ -26,6 +28,10 @@ internal sealed class StubBuildEngine : IBuildEngine
 
     public IReadOnlyList<string> Messages => this.messages;
 
+    public IReadOnlyList<string> Errors => this.errors;
+
+    public IReadOnlyList<string> Warnings => this.warnings;
+
     public TaskLoggingHelper CreateLog() => new(this, "Test");
 
     public bool BuildProjectFile(string projectFileName, string[] targetNames, IDictionary globalProperties, IDictionary targetOutputs) => true;
@@ -34,9 +40,17 @@ internal sealed class StubBuildEngine : IBuildEngine
     {
     }
 
-    public void LogErrorEvent(BuildErrorEventArgs e) => this.messages.Add(e.Message ?? string.Empty);
+    public void LogErrorEvent(BuildErrorEventArgs e)
+    {
+        this.messages.Add(e.Message ?? string.Empty);
+        this.errors.Add(e.Message ?? string.Empty);
+    }
 
     public void LogMessageEvent(BuildMessageEventArgs e) => this.messages.Add(e.Message ?? string.Empty);
 
-    public void LogWarningEvent(BuildWarningEventArgs e) => this.messages.Add(e.Message ?? string.Empty);
+    public void LogWarningEvent(BuildWarningEventArgs e)
+    {
+        this.messages.Add(e.Message ?? string.Empty);
+        this.warnings.Add(e.Message ?? string.Empty);
+    }
 }
