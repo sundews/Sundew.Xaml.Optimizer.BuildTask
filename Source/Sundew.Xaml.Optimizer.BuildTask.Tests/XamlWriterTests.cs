@@ -372,6 +372,74 @@ public class XamlWriterTests
         File.ReadAllText(stagedPath).Should().Contain("\n   x:Class=\"Test.View\">");
     }
 
+    /// <summary>
+    /// A line break in text an optimizer adds is written as a character reference, so that the text does not add a
+    /// line, while the xaml compiler reads the same text.
+    /// </summary>
+    [Test]
+    public async Task Save_WhenAnOptimizerAddsTextWithALineBreak_ThenTheLineCountIsUnchanged()
+    {
+        using var testDirectory = new TestDirectory();
+        var sourcePath = testDirectory.CreateFile("View.xaml", AlignedView);
+        var text = await FileHelper.ReadAllTextAsync(sourcePath);
+        var xDocument = Parse(text);
+        var presentation = xDocument.Root!.Name.Namespace;
+        var button = xDocument.Root!.Element(presentation + "Grid")!.Element(presentation + "Button")!;
+        button.Attribute("Content")!.Remove();
+        button.Add("first\r\nsecond");
+
+        var stagedPath = XamlWriter.Save(xDocument, testDirectory.ProjectDirectory, "Staged.xaml");
+
+        var staged = File.ReadAllText(stagedPath);
+        staged.Should().Contain("first&#xD;&#xA;second</Button>");
+        LineCounter.Count(staged).Should().Be(LineCounter.Count(text));
+        XDocument.Parse(staged).Descendants(presentation + "Button").Single().Value.Should().Be("first\r\nsecond");
+    }
+
+    /// <summary>
+    /// Text of the source that spans lines keeps its line breaks, also when an optimizer moves it, as they are lines
+    /// of the source.
+    /// </summary>
+    [Test]
+    public async Task Save_WhenTextOfTheSourceSpansLines_ThenItsLineBreaksAreKept()
+    {
+        using var testDirectory = new TestDirectory();
+        var source = "<UserControl xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\">\n    <TextBlock xml:space=\"preserve\">first\nsecond</TextBlock>\n</UserControl>";
+        var sourcePath = testDirectory.CreateFile("View.xaml", source);
+        var text = await FileHelper.ReadAllTextAsync(sourcePath);
+        var xDocument = Parse(text);
+        var textBlock = xDocument.Root!.Elements().Single();
+        textBlock.ReplaceWith(new XElement(textBlock.Name.Namespace + "Run", textBlock.Attributes(), textBlock.Value));
+
+        var stagedPath = XamlWriter.Save(xDocument, testDirectory.ProjectDirectory, "Staged.xaml");
+
+        var staged = File.ReadAllText(stagedPath);
+        staged.Should().Contain("<Run xml:space=\"preserve\">first\nsecond</Run>");
+        LineCounter.Count(staged).Should().Be(LineCounter.Count(text));
+    }
+
+    /// <summary>
+    /// An optimizer that replaces an element spanning lines by a shorter one adds the missing line breaks as whitespace,
+    /// which is written as it is.
+    /// </summary>
+    [Test]
+    public async Task Save_WhenAnOptimizerPadsAShorterElementWithLineBreaks_ThenTheLineCountIsUnchanged()
+    {
+        using var testDirectory = new TestDirectory();
+        var sourcePath = testDirectory.CreateFile("View.xaml", AlignedView);
+        var text = await FileHelper.ReadAllTextAsync(sourcePath);
+        var xDocument = Parse(text);
+        var presentation = xDocument.Root!.Name.Namespace;
+        var textBlock = xDocument.Root!.Element(presentation + "Grid")!.Element(presentation + "TextBlock")!;
+        textBlock.ReplaceWith(new XElement(presentation + "TextBlock", new XAttribute("Text", "Error")), new XText("\n\n"));
+
+        var stagedPath = XamlWriter.Save(xDocument, testDirectory.ProjectDirectory, "Staged.xaml");
+
+        var staged = File.ReadAllText(stagedPath);
+        staged.Should().Contain("<TextBlock Text=\"Error\" />\n\n\n");
+        LineCounter.Count(staged).Should().Be(LineCounter.Count(text));
+    }
+
     private static string Lines(params string[] lines)
     {
         return string.Join(XamlWriter.LineEnding, lines);

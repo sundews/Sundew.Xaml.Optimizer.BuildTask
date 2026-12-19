@@ -11,6 +11,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Xml;
 using System.Xml.Linq;
@@ -52,6 +53,8 @@ public static class XamlWriter
                 element.AddAnnotation(elementFormatting);
             }
         }
+
+        xDocument.AddAnnotation(new SourceTexts(xDocument));
     }
 
     /// <summary>
@@ -224,17 +227,20 @@ public static class XamlWriter
         private readonly SeparatorTextWriter separatorTextWriter;
         private readonly IEnumerator<XElement> elements;
         private readonly Stack<string?> tagEndSeparators = new();
+        private readonly SourceTexts? sourceTexts;
         private IReadOnlyList<string?> attributeSeparators = Array.Empty<string?>();
         private IReadOnlyList<string?> attributeRawValues = Array.Empty<string?>();
         private string? pendingRawValue;
         private int attributeIndex;
         private bool isDesynchronized;
+        private bool isWritingAttribute;
 
         public FormattingPreservingXmlWriter(XDocument xDocument, SeparatorTextWriter separatorTextWriter, XmlWriterSettings xmlWriterSettings)
             : base(separatorTextWriter)
         {
             this.separatorTextWriter = separatorTextWriter;
             this.elements = xDocument.Descendants().GetEnumerator();
+            this.sourceTexts = xDocument.Annotation<SourceTexts>();
             this.Settings = xmlWriterSettings;
         }
 
@@ -301,6 +307,7 @@ public static class XamlWriter
                 ? this.attributeRawValues[this.attributeIndex]
                 : null;
             this.attributeIndex++;
+            this.isWritingAttribute = true;
             this.separatorTextWriter.IsWritingAttribute = true;
             base.WriteStartAttribute(prefix, localName, ns);
         }
@@ -316,6 +323,15 @@ public static class XamlWriter
                 return;
             }
 
+            // A line break in text an optimizer added would add a line, so it is written as a character reference,
+            // which the xaml compiler reads as the same text. Text from the source keeps its line breaks, as they are
+            // lines of the source, and so does whitespace, which an optimizer adds to keep the line count.
+            if (!this.isWritingAttribute && this.sourceTexts != null && text != null && this.sourceTexts.IsAddedMultiLineText(text))
+            {
+                this.WriteWithCharacterReferencesForLineBreaks(text);
+                return;
+            }
+
             base.WriteString(text);
         }
 
@@ -323,6 +339,7 @@ public static class XamlWriter
         {
             this.pendingRawValue = null;
             base.WriteEndAttribute();
+            this.isWritingAttribute = false;
             this.separatorTextWriter.IsWritingAttribute = false;
         }
 
@@ -341,6 +358,23 @@ public static class XamlWriter
         {
             this.PopElement();
             base.WriteFullEndElement();
+        }
+
+        private void WriteWithCharacterReferencesForLineBreaks(string text)
+        {
+            var start = 0;
+            for (var index = 0; index < text.Length; index++)
+            {
+                var character = text[index];
+                if (character is '\n' or '\r')
+                {
+                    base.WriteString(text.Substring(start, index - start));
+                    this.WriteCharEntity(character);
+                    start = index + 1;
+                }
+            }
+
+            base.WriteString(text.Substring(start));
         }
 
         private XElement? MoveToNextElement(string localName)
@@ -373,6 +407,32 @@ public static class XamlWriter
             this.attributeRawValues = Array.Empty<string?>();
             this.pendingRawValue = null;
             return tagEndSeparator;
+        }
+    }
+
+    /// <summary>
+    /// The text of the source xaml that spans lines, captured by <see cref="PreserveFormatting"/>, which tells the text
+    /// an optimizer added apart from the text of the source.
+    /// </summary>
+    private sealed class SourceTexts
+    {
+        private readonly HashSet<string> multiLineTexts;
+
+        public SourceTexts(XDocument xDocument)
+        {
+            this.multiLineTexts = new HashSet<string>(
+                xDocument.DescendantNodes().OfType<XText>().Select(x => x.Value).Where(IsMultiLineText),
+                StringComparer.Ordinal);
+        }
+
+        public bool IsAddedMultiLineText(string text)
+        {
+            return IsMultiLineText(text) && !this.multiLineTexts.Contains(text);
+        }
+
+        private static bool IsMultiLineText(string text)
+        {
+            return text.IndexOfAny(['\n', '\r']) >= 0 && !string.IsNullOrWhiteSpace(text);
         }
     }
 }
