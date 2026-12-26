@@ -1,0 +1,13 @@
+# Which builds may release Sundew.Xaml.Optimizer.BuildTask. An admin applies this file to the Versioneer server; the build doesn't read it:
+#   vnr trust apply -f .github/versioneer-trust.yml --server <url> --key-id admin --private-key admin.pem
+account: sundews
+package: nuget/Sundew.Xaml.Optimizer.BuildTask
+policies:
+  - name: github-xaml-optimizer-build-task # unique in the account
+    issuer: github
+    match:
+      repository: sundews/Sundew.Xaml.Optimizer.BuildTask
+      workflow: .github/workflows/dotnet.yml
+      # master: a commit message with "=> release" releases from master
+      ref: ["refs/heads/master", "refs/heads/release/*", "refs/tags/release"]
+    allow: [stable]
